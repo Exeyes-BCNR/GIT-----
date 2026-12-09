@@ -6,9 +6,13 @@
 #include <termios.h>
 #include <unistd.h>
 #include <math.h>
+#include <errno.h>
 
-int fd;
+int fd=-1;
 uint8_t seq_num = 1;
+uint8_t rx_buffer[2048];
+int rx_len = 0;
+uint8_t expected_seq = 0;
 
 uint16_t judge_crc(const uint8_t* data,size_t len){
     uint16_t crc=0xFFFF;
@@ -26,7 +30,7 @@ uint16_t judge_crc(const uint8_t* data,size_t len){
 }
 
 int chushihua_server(){
-    fd = open("/dev/pts/0", O_RDWR | O_NOCTTY | O_NDELAY);
+    fd = open("/dev/pts/0", O_RDWR | O_NOCTTY | O_NONBLOCK);
     if (fd == -1) {
         perror("open_port: Unable to open /dev/ttyUSB0");
         return -1;
@@ -42,59 +46,73 @@ int chushihua_server(){
     options.c_cflag &= ~CSIZE;
     options.c_cflag |= CS8;
     options.c_lflag &= ~CREAD | CLOCAL;
+    options.c_cc[VMIN] = 0;
+    options.c_cc[VTIME] = 0;
     tcsetattr(fd, TCSANOW, &options);
-
     return 0;
 }
-int receive_frame(uint8_t* readtype,uint8_t* readdata,uint8_t* read_len){
-    uint8_t buffer[1024];
-    ssize_t bytes_read = read(fd, buffer, sizeof(buffer));
-    if (bytes_read < 0) {
-        perror("Error reading from serial port");
-        return -1;
-    } 
-    for(ssize_t i = 0; i < bytes_read; i++){
-        if(buffer[i] == 0xA5 && buffer[i+1] == 0x5A){
-            uint8_t type = buffer[i+3];
-            uint8_t len = buffer[i+5];
-            if(i+8+len <= bytes_read){
-                *readtype = type;
-                *read_len = len;
-                memcpy(readdata, &buffer[i+6], len);
-                return 1;
-            }
+int receive_frame(uint8_t* readtype, uint8_t* readdata, uint8_t* read_len) {
+    uint8_t temp[256];
+    ssize_t n = read(fd, temp, sizeof(temp));
+    if (n > 0) {
+        if (rx_len + n < 2048) {
+            memcpy(rx_buffer + rx_len, temp, n);
+            rx_len += n;
+        }
+    }
+    while (rx_len >= 2) {
+        if (rx_buffer[0] != 0xA5 || rx_buffer[1] != 0x5A) {
+            memmove(rx_buffer, rx_buffer + 1, rx_len - 1);
+            rx_len--;
+            continue;
+        }
+        if (rx_len < 8) return 0;
+        uint8_t len = rx_buffer[5];
+        if (rx_len < 8 + len) return 0;
+        uint16_t calc = judge_crc(&rx_buffer[2], 4 + len);
+        uint16_t recv = rx_buffer[6 + len] | (rx_buffer[7 + len] << 8);
+        if (calc == recv && rx_buffer[4] == expected_seq) {
+            *readtype = rx_buffer[3];
+            *read_len = len;
+            if (len > 0) memcpy(readdata, &rx_buffer[6], len);
+            memmove(rx_buffer, rx_buffer + 8 + len, rx_len - (8 + len));
+            rx_len -= (8 + len);
+            return 1;
+        } else {
+            memmove(rx_buffer, rx_buffer + 1, rx_len - 1);
+            rx_len--;
         }
     }
     return 0;
 }
-int sent_cmd(uint8_t type, const uint8_t* data, uint8_t len, uint8_t* r_type, uint8_t* r_data, uint8_t* r_len){
-    uint8_t frame[64];
-    frame[0] = 0xA5;
-    frame[1] = 0x5A;
-    frame[2] = 0x03;
+int sent_cmd(uint8_t type, const uint8_t* data, uint8_t len, uint8_t* r_type, uint8_t* r_data, uint8_t* r_len) {
+    uint8_t frame[72];
+    uint8_t crc_buf[68];
+    frame[0] = 0xA5; 
+    frame[1] = 0x5A; 
+    frame[2] = 0x03; 
     frame[3] = type;
-    frame[4] = seq_num++;
+    frame[4] = seq_num++; 
     frame[5] = len;
-
-    uint8_t crc_payload[64];
-    crc_payload[0] = 0x03;
-    crc_payload[1] = type;
-    crc_payload[2] = frame[4];
-    crc_payload[3] = len;
-    if(len > 0) memcpy(&crc_payload[4], data, len);
-
-    uint16_t crc = judge_crc(crc_payload, 4 + len);
-
-    if(len > 0) memcpy(&frame[6], data, len);
+    crc_buf[0] = 0x03; 
+    crc_buf[1] = type; 
+    crc_buf[2] = frame[4];
+     crc_buf[3] = len;
+    if (len > 0) memcpy(&crc_buf[4], data, len);
+    uint16_t crc = judge_crc(crc_buf, 4 + len);
+    if (len > 0) memcpy(&frame[6], data, len);
     frame[6 + len] = crc & 0xFF;
     frame[7 + len] = (crc >> 8) & 0xFF;
-
-    tcflush(fd, TCIFLUSH);
-    write(fd, frame, 8 + len);
-
-    for(int retry = 0; retry < 5; retry++){
-        if(receive_frame(r_type, r_data, r_len)) return 1;
-        usleep(100000);
+    expected_seq = frame[4];
+    uint8_t expect_reply = (type == 0x30 || type == 0x40) ? 0x80 : (type | 0x80);
+    for (int retry = 0; retry < 4; retry++) {
+        write(fd, frame, 8 + len);
+        for (int wait = 0; wait < 30; wait++) {
+            if (receive_frame(r_type, r_data, r_len)) {
+                if (*r_type == expect_reply) return 1;
+            }
+            usleep(10000);
+        }
     }
     return 0;
 }
@@ -103,57 +121,93 @@ int main(){
         return -1;
     }
     uint8_t readtype, readdata[64], read_len;
-    sent_cmd(0x01, NULL, 0, &readtype, readdata, &read_len);
-    uint16_t map_id,limit;
-    float angle_1,angle_2,angle_3,speed;
-    memcpy(&map_id,&readdata[0], 2);
-    memcpy(&limit,&readdata[2], 2);
-    memcpy(&angle_1,&readdata[6], 4);
-    memcpy(&angle_2,&readdata[10], 4);
-    memcpy(&angle_3,&readdata[14], 4);
-    memcpy(&speed,&readdata[18], 4);
-    float targets[3]={angle_1,angle_2,angle_3};
-    for(int i=0;i<3;i++){
+    if (!sent_cmd(0x01, NULL, 0, &readtype, readdata, &read_len) || readtype != 0x81) {
+        printf("读取失败\n");
+        return -1;
+    }
+    uint16_t limit;
+    float targets[3],speed;
+    memcpy(&targets[0], &readdata[2], 4);
+    memcpy(&targets[1], &readdata[6], 4);
+    memcpy(&targets[2], &readdata[10], 4);
+    memcpy(&speed, &readdata[14], 4);
+    memcpy(&limit, &readdata[18], 2);
+    for (int ch = 0; ch < 3; ch++) {
         int found = 0;
-        for(int change=-30;change<=30;change++){
-            float scan_angle=fmod(targets[i]+change*0.5f+360.0f,360.0f);
+        
+        for (int off = -15; off <= 15; off++) {
+            float scan_angle = targets[ch] + (float)off;
+            if (scan_angle < 0.0f) scan_angle += 360.0f;
+            if (scan_angle >= 360.0f) scan_angle -= 360.0f;
+
             uint8_t send_data[4];
-            memcpy(send_data,&scan_angle,4);
-            sent_cmd(0x02,send_data,4,&readtype,readdata,&read_len);
-            if(sent_cmd(0x02,NULL,0,&readtype,readdata,&read_len) && readtype == 0x82){
-                uint16_t sample_num;
-                float current_angle,target_angle;
-                uint16_t i1,i2,i3;
-                memcpy(&sample_num,&readdata[0],2);
-                memcpy(&current_angle,&readdata[2],4);
-                memcpy(&target_angle,&readdata[6],4);
-                memcpy(&i1,&readdata[10],2);
-                memcpy(&i2,&readdata[12],2);
-                memcpy(&i3,&readdata[14],2);    
-                uint16_t insensitys[3]={i1,i2,i3};
-                if(insensitys[i]>=limit){
-                    uint8_t final_data[4];
-                    int idx=0;
-                    final_data[idx++]=1;
-                    final_data[idx++]=sample_num&0xFF;
-                    final_data[idx++]=(sample_num>>8)&0xFF;
-                    final_data[idx++]=i+1;
-                    memcpy(&final_data[idx],&scan_angle,4);
-                    idx+=4;
-                    final_data[idx++]=insensitys[i]&0xFF;
-                    final_data[idx++]=(insensitys[i]>>8)&0xFF;
-                    if(sent_cmd(0x03,final_data,idx,&readtype,readdata,&read_len) && readtype==0x83){
-                        found = 1;
+            memcpy(send_data, &scan_angle, 4);
+            
+            if (!sent_cmd(0x20, send_data, 4, &readtype, readdata, &read_len)) continue;
+
+            int stable = 0;
+            uint16_t sample_num = 0;
+            float meas_angle = 0.0f;
+            uint16_t intens[3] = {0, 0, 0};
+
+            for (int w = 0; w < 20; w++) {
+                if (sent_cmd(0x02, NULL, 0, &readtype, readdata, &read_len) && readtype == 0x82) {
+                    if (readdata[16] == 0) {
+                        memcpy(&sample_num, &readdata[0], 2);
+                        memcpy(&meas_angle, &readdata[2], 4);
+                        memcpy(&intens[0], &readdata[10], 2);
+                        memcpy(&intens[1], &readdata[12], 2);
+                        memcpy(&intens[2], &readdata[14], 2);
+                        stable = 1;
                         break;
                     }
+                }
+                usleep(50000);
+            }
+
+            if (!stable) continue;
+
+            if (intens[ch] >= limit) {
+                uint8_t final_data[10];
+                int idx = 0;
+                final_data[idx++] = 1;
+                final_data[idx++] = sample_num & 0xFF;
+                final_data[idx++] = (sample_num >> 8) & 0xFF;
+                final_data[idx++] = ch + 1;
+                memcpy(&final_data[idx], &meas_angle, 4);
+                idx += 4;
+                final_data[idx++] = intens[ch] & 0xFF;
+                final_data[idx++] = (intens[ch] >> 8) & 0xFF;
+
+                if (sent_cmd(0x30, final_data, 10, &readtype, readdata, &read_len) &&
+                    readtype == 0x80 && readdata[0] == 0x30 && readdata[1] == 0x00) {
+                    found = 1;
+                    break;
                 }
             }
         }
     }
-    if(sent_cmd(0x04,NULL,0,&readtype,readdata,&read_len) && readtype==0x80){
-        printf("yes");
-    }else{
-        printf("no");
+
+    if (!sent_cmd(0x03, NULL, 0, &readtype, readdata, &read_len) || readtype != 0x83) {
+        printf("查询底账失败\n");
+        return -1;
+    }
+
+    uint16_t l1, l2, l3;
+    memcpy(&l1, &readdata[6], 2);
+    memcpy(&l2, &readdata[8], 2);
+    memcpy(&l3, &readdata[10], 2);
+
+    if (l1 >= limit && l2 >= limit && l3 >= limit) {
+        if (sent_cmd(0x40, NULL, 0, &readtype, readdata, &read_len)) {
+            if (readtype == 0x80 && readdata[1] == 0x00) {
+                printf("星门开启成功！\n");
+            } else {
+                printf("启门失败，状态码 %02X\n", readdata[1]);
+            }
+        }
+    } else {
+        printf("留档光强未达标，拒绝开门。\n");
     }
     close(fd);
     return 0;
