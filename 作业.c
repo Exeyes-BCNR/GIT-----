@@ -99,5 +99,54 @@ int sent_cmd(uint8_t type, const uint8_t* data, uint8_t len, uint8_t* r_type, ui
     return 0;
 }
 int main(){
-    
+    if(chushihua_server() != 0){
+        return -1;
+    }
+    uint8_t readtype, readdata[64], read_len;
+    sent_cmd(0x01, NULL, 0, &readtype, readdata, &read_len);
+    uint16_t map_id,limit;
+    float angle_1,angle_2,angle_3,speed;
+    memcpy(&map_id,&readdata[0], 2);
+    memcpy(&limit,&readdata[2], 2);
+    memcpy(&angle_1,&readdata[6], 4);
+    memcpy(&angle_2,&readdata[10], 4);
+    memcpy(&angle_3,&readdata[14], 4);
+    memcpy(&speed,&readdata[18], 4);
+    float targets[3]={angle_1,angle_2,angle_3};
+    for(int i=0;i<3;i++){
+        int found = 0;
+        for(int change=-30;j<=30;j++){
+            float scan_angle=fomd(targets[i]+change*0.5f+360.0f,360.0f);
+            uint8_t send_data[4];
+            memcpy(send_data,&scan_angle,4);
+            sent_cmd(0x02,send_data,4,&readtype,readdata,&read_len);
+            if(send_cmd(0x02,NULL,0,&readtype,readdata,&read_len) && readtype == 0x82){
+                unit16_t sample_num;
+                float current_angle,target_angle;
+                unit16_t i1,i2,i3;
+                memcpy(&sample_num,&readdata[0],2);
+                memcpy(&current_angle,&readdata[2],4);
+                memcpy(&target_angle,&readdata[6],4);
+                memcpy(&i1,&readdata[10],2);
+                memcpy(&i2,&readdata[12],2);
+                memcpy(&i3,&readdata[14],2);    
+                uint16_t insensitys[3]={i1,i2,i3};
+                if(insensitys[i]>=limit){
+                    uint8_t final_data[4];
+                    int idx=0;
+                    final_data[idx++]=1;
+                    final_data[idx++]=sample_num&0xFF;
+                    final_data[idx++]=(sample_num>>8)&0xFF;
+                    final_data[idx++]=i+1;
+                    memcpy(&final_data[idx],&scan_angle,4);
+                    idx+=4;
+                    final_data[idx++]=insensitys[i]&0xFF;
+                    final_data[idx++]=(insensitys[i]>>8)&0xFF;
+                    if(sent_cmd(0x03,final_data,idx,&readtype,readdata,&read_len) && readtype==0x83){
+                        found = 1;
+                        break;
+                    }
+                }
+            }
+    }
 }
