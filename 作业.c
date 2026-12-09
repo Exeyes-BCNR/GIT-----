@@ -115,7 +115,7 @@ int main(){
     float targets[3]={angle_1,angle_2,angle_3};
     for(int i=0;i<3;i++){
         int found = 0;
-        for(int change=-30;j<=30;j++){
+        for(int change=-30;change<=30;change++){
             float scan_angle=fomd(targets[i]+change*0.5f+360.0f,360.0f);
             uint8_t send_data[4];
             memcpy(send_data,&scan_angle,4);
