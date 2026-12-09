@@ -116,14 +116,14 @@ int main(){
     for(int i=0;i<3;i++){
         int found = 0;
         for(int change=-30;change<=30;change++){
-            float scan_angle=fomd(targets[i]+change*0.5f+360.0f,360.0f);
+            float scan_angle=fmod(targets[i]+change*0.5f+360.0f,360.0f);
             uint8_t send_data[4];
             memcpy(send_data,&scan_angle,4);
             sent_cmd(0x02,send_data,4,&readtype,readdata,&read_len);
-            if(send_cmd(0x02,NULL,0,&readtype,readdata,&read_len) && readtype == 0x82){
-                unit16_t sample_num;
+            if(sent_cmd(0x02,NULL,0,&readtype,readdata,&read_len) && readtype == 0x82){
+                uint16_t sample_num;
                 float current_angle,target_angle;
-                unit16_t i1,i2,i3;
+                uint16_t i1,i2,i3;
                 memcpy(&sample_num,&readdata[0],2);
                 memcpy(&current_angle,&readdata[2],4);
                 memcpy(&target_angle,&readdata[6],4);
@@ -150,7 +150,7 @@ int main(){
             }
         }
     }
-    if(sendt_cmd(0x04,NULL,0,&readtype,readdata,&read_len) && readtype==0x80){
+    if(sent_cmd(0x04,NULL,0,&readtype,readdata,&read_len) && readtype==0x80){
         printf("yes");
     }else{
         printf("no");
