@@ -148,5 +148,13 @@ int main(){
                     }
                 }
             }
+        }
     }
+    if(sendt_cmd(0x04,NULL,0,&readtype,readdata,&read_len) && readtype==0x80){
+        printf("yes");
+    }else{
+        printf("no");
+    }
+    close(fd);
+    return 0;
 }
