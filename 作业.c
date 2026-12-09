@@ -67,4 +67,37 @@ int receive_frame(uint8_t* readtype,uint8_t* readdata,uint8_t* read_len){
     }
     return 0;
 }
+int sent_cmd(uint8_t type, const uint8_t* data, uint8_t len, uint8_t* r_type, uint8_t* r_data, uint8_t* r_len){
+    uint8_t frame[64];
+    frame[0] = 0xA5;
+    frame[1] = 0x5A;
+    frame[2] = 0x03;
+    frame[3] = type;
+    frame[4] = seq_num++;
+    frame[5] = len;
 
+    uint8_t crc_payload[64];
+    crc_payload[0] = 0x03;
+    crc_payload[1] = type;
+    crc_payload[2] = frame[4];
+    crc_payload[3] = len;
+    if(len > 0) memcpy(&crc_payload[4], data, len);
+
+    uint16_t crc = judge_crc(crc_payload, 4 + len);
+
+    if(len > 0) memcpy(&frame[6], data, len);
+    frame[6 + len] = crc & 0xFF;
+    frame[7 + len] = (crc >> 8) & 0xFF;
+
+    tcflush(fd, TCIFLUSH);
+    write(fd, frame, 8 + len);
+
+    for(int retry = 0; retry < 5; retry++){
+        if(receive_frame(r_type, r_data, r_len)) return 1;
+        usleep(100000);
+    }
+    return 0;
+}
+int main(){
+    
+}
